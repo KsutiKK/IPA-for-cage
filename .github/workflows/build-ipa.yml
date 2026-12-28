@@ -1,0 +1,80 @@
+# Собирает неподписанный IPA мобильного клиента Cage на облачном Mac.
+# Положите этот файл в свой репозиторий по пути .github/workflows/build-ipa.yml
+# Пароли, Apple ID и сертификаты не нужны: подпись ставит Sideloadly.
+name: Build Cage IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Версия исходного кода (commit или tag)
+        required: true
+        default: 9e6cb8c64b380ae10479b9f672264c1f0e11ca75
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Скачать исходный код Cage
+        uses: actions/checkout@v4
+        with:
+          repository: Lee-xeo/Claude-Cage
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mobile/bindings/go.mod
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Показать версии инструментов
+        run: |
+          xcodebuild -version
+          go version
+          node --version
+
+      - name: Установить зависимости интерфейса
+        run: npm ci --prefix ui
+
+      - name: Собрать библиотеку подключения и приложение
+        run: bash mobile/build.sh ios
+
+      - name: Собрать Release-версию без подписи
+        run: |
+          build="$PWD/mobile/.build/ios"
+          xcodebuild -project mobile/ios/CageMobile.xcodeproj -target CageMobile \
+            -sdk iphoneos -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            SYMROOT="$build/products" OBJROOT="$build/obj" build
+
+      - name: Упаковать и проверить IPA
+        run: |
+          app="$PWD/mobile/.build/ios/products/Release-iphoneos/CageMobile.app"
+          test -x "$app/CageMobile"
+          test -f "$app/Info.plist"
+          test -f "$app/mobile-ui/mobile.html"
+          lipo -archs "$app/CageMobile" | grep -qw arm64
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$RUNNER_TEMP/out"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/CageMobile.app"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$RUNNER_TEMP/out/Cage-unsigned.ipa" Payload
+          unzip -tq "$RUNNER_TEMP/out/Cage-unsigned.ipa"
+          ls -lh "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cage-IPA
+          path: ${{ runner.temp }}/out/Cage-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
